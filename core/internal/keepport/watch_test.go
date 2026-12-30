@@ -43,26 +43,28 @@ func listen(t *testing.T) *net.UDPConn {
 	return conn
 }
 
-func TestPortsOfClosedProgramsAreGivenBack(t *testing.T) {
-	stays, goes, done := listen(t), listen(t), listen(t)
-	taken, problem := map[uint16]bool{1: true}, error(nil)
-	w := &watch{
-		taken: func() (map[uint16]bool, error) { return taken, problem },
-		conns: map[*net.UDPConn]uint16{stays: 1, goes: 2, done: 1},
-	}
-	_ = done.Close()
+type fakeConn struct{ closed bool }
 
-	problem = errors.New("nobody knows")
-	if !w.check() || isClosed(goes) || len(w.conns) != 2 {
-		t.Fatal("without the list of the system only what is closed already may be forgotten")
+func (c *fakeConn) Close() error { c.closed = true; return nil }
+
+func TestPortsOfClosedProgramsAreGivenBack(t *testing.T) {
+	stays, goes, over := new(fakeConn), new(fakeConn), new(fakeConn)
+	others, own, problem := map[uint16]bool{1: true, 3: true}, map[uint16]bool{1: true, 2: true}, error(nil)
+	w := &watch{
+		ports: func() (map[uint16]bool, map[uint16]bool, error) { return others, own, problem },
+		conns: map[io.Closer]uint16{stays: 1, goes: 2, over: 3},
 	}
-	problem = nil
-	if !w.check() || !isClosed(goes) || isClosed(stays) || len(w.conns) != 1 {
+	if !w.check() || !goes.closed || stays.closed || over.closed || len(w.conns) != 1 {
 		t.Fatal("the port of a program that is gone was not given back, or another one was")
 	}
-	taken = nil
-	if w.check() || !isClosed(stays) {
+	others = nil
+	if w.check() || !stays.closed {
 		t.Fatal("with nothing left the watch has to end")
+	}
+	left := new(fakeConn)
+	w.conns[left], problem = 1, errors.New("nobody knows")
+	if w.check() || left.closed {
+		t.Fatal("without the list of the system nothing may be closed, nor kept for ever")
 	}
 }
 
@@ -71,12 +73,12 @@ func TestSystemNamesPortsOfOthers(t *testing.T) {
 		t.Skip("not on this system")
 	}
 	own := listen(t).LocalAddr().(*net.UDPAddr).Port
-	ports, err := takenPorts()
+	others, mine, err := udpPorts()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ports[uint16(own)] || len(ports) == 0 {
-		t.Fatalf("%d ports of others, the own one among them: %v", len(ports), ports[uint16(own)])
+	if others[uint16(own)] || !mine[uint16(own)] || len(others) == 0 {
+		t.Fatalf("%d ports of others, the own one among them: %v, among the own ones: %v", len(others), others[uint16(own)], mine[uint16(own)])
 	}
 }
 
@@ -108,13 +110,13 @@ func TestPortOfAnotherProgramIsSeenUntilItIsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer beside.Close()
-	if ports, err := takenPorts(); err != nil || !ports[uint16(port)] {
-		t.Fatalf("the port of the other program is not seen: %v", err)
+	if others, own, err := udpPorts(); err != nil || !others[uint16(port)] || !own[uint16(port)] {
+		t.Fatalf("the port is not seen with both programs: %v", err)
 	}
 	_ = in.Close()
 	_, _ = out.Read(answer)
-	ports, err := takenPorts()
-	if err != nil || ports[uint16(port)] {
+	others, own, err := udpPorts()
+	if err != nil || others[uint16(port)] || !own[uint16(port)] {
 		t.Fatalf("the port still counts as taken: %v\n%s", err, describe(uint16(port)))
 	}
 }

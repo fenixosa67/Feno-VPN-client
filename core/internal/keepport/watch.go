@@ -3,7 +3,7 @@
 package keepport
 
 import (
-	"net"
+	"io"
 	"sync"
 	"time"
 )
@@ -12,20 +12,20 @@ import (
 // Without a look at the sockets of the system that would last until the connection counts as idle, which takes minutes.
 const checks = time.Second
 
-var kept = &watch{taken: takenPorts}
+var kept = &watch{ports: udpPorts}
 
 type watch struct {
-	taken func() (map[uint16]bool, error) // the UDP ports that other programs have
+	ports func() (others, own map[uint16]bool, err error)
 
 	mu    sync.Mutex
-	conns map[*net.UDPConn]uint16
+	conns map[io.Closer]uint16
 }
 
-func (w *watch) add(conn *net.UDPConn, port uint16) {
+func (w *watch) add(conn io.Closer, port uint16) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if len(w.conns) == 0 {
-		w.conns = make(map[*net.UDPConn]uint16)
+		w.conns = make(map[io.Closer]uint16)
 		go w.run()
 	}
 	w.conns[conn] = port
@@ -41,24 +41,26 @@ func (w *watch) run() {
 	}
 }
 
-// check closes the sockets whose program is gone, and says whether others are left.
+// check closes the connections whose program is gone, forgets those that are over, and says whether others are left.
+//
+// Only the system knows which are over: Tun goes on with a copy of the socket and closes the first one, so that one says nothing.
 func (w *watch) check() (goOn bool) {
 	w.mu.Lock()
-	known := make(map[*net.UDPConn]uint16, len(w.conns))
+	known := make(map[io.Closer]uint16, len(w.conns))
 	for conn, port := range w.conns {
 		known[conn] = port
 	}
 	w.mu.Unlock()
 
 	// Those that came meanwhile are not in known, so an old look at the system cannot be wrong about them.
-	taken, err := w.taken()
+	others, own, err := w.ports()
 	for conn, port := range known {
-		closed := isClosed(conn)
-		if !closed && err == nil && !taken[port] {
+		switch {
+		case err != nil: // then they end when they are idle, as all others do
+		case !own[port]:
+		case !others[port]:
 			_ = conn.Close()
-			closed = true
-		}
-		if !closed {
+		default:
 			delete(known, conn)
 		}
 	}
@@ -69,9 +71,4 @@ func (w *watch) check() (goOn bool) {
 		delete(w.conns, conn)
 	}
 	return len(w.conns) > 0
-}
-
-func isClosed(conn *net.UDPConn) bool {
-	raw, err := conn.SyscallConn()
-	return err != nil || raw.Control(func(uintptr) {}) != nil
 }

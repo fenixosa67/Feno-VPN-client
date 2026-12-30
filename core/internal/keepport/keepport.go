@@ -112,8 +112,9 @@ func (o *outbound) listen(ctx context.Context, to netip.Addr) net.PacketConn {
 		return nil
 	}
 	o.logger.InfoContext(ctx, "outbound packet connection with the port of the program, ", from.Source.Port)
-	kept.add(conn.(*net.UDPConn), from.Source.Port)
-	return o.connections.TrackPacketConn(conn)
+	tracked := o.connections.TrackPacketConn(conn)
+	kept.add(tracked, from.Source.Port)
+	return tracked
 }
 
 // addressFor asks the system which address it would use: an interface may have many of them, above all with IPv6. Nothing is sent.

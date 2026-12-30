@@ -14,4 +14,4 @@ const isPossible = false
 
 func besideOthers() control.Func { return nil }
 
-func takenPorts() (map[uint16]bool, error) { return nil, errors.ErrUnsupported }
+func udpPorts() (others, own map[uint16]bool, err error) { return nil, nil, errors.ErrUnsupported }
